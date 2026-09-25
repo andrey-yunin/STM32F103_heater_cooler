@@ -352,6 +352,88 @@ static void HeaterCooler_HandleSafeOff(const HeaterCoolerCommand_t *command) {
 	CAN_SendDone(command->cmd_code, 0U);
 }
 
+// --- Доменный статус одного канала ---
+
+/*
+ * Формирует GET_STATUS для уже проверенного канала.
+ * Вызывается только доменной задачей после обновления RES.
+ *
+ * Показывает состояние управления, а не фактическую мощность нагрузки.
+ * Fault имеет приоритет над ENABLED; чтение статуса fault не очищает.
+ * ACK уже отправлен Dispatcher, здесь формируются DATA и DONE либо NACK.
+ */
+static void HeaterCooler_HandleGetStatus(const HeaterCoolerCommand_t *command) {
+	uint8_t channel = command->channel;
+	uint8_t data[6U];
+	uint8_t duty_applied = 0U;
+	uint8_t state = CAN_HC_STATE_OFF;
+	uint16_t feedback_mV = CAN_HC_FEEDBACK_UNAVAILABLE_MV;
+
+	// --- Проверка параметров запроса ---
+
+	/*
+	 * GET_STATUS использует только selector канала.
+	 * Ненулевые параметры и резервные байты отклоняются.
+	 */
+	if (!HeaterCooler_IsZeroParameter(command)) {
+		CAN_SendNack(command->cmd_code, CAN_ERR_INVALID_PARAM);
+		return;
+	}
+
+	// --- Граница подключения реального измерения ---
+
+	/*
+	 * В STUB ADC не вызывается, feedback остаётся недоступным
+	 * без установки ADC fault.
+	 *
+	 * REAL для Пельтье пока не интегрирован: явно отклоняем запрос,
+	 * чтобы выбранный реальный режим не работал скрыто как заглушка.
+	 * У SSR измерительного канала нет в любом режиме.
+	 */
+#if (HEATER_COOLER_ADC_MODE == HEATER_COOLER_ADC_MODE_REAL)
+      if (HeaterCooler_IsPeltierChannel(channel)) {
+          CAN_SendNack(command->cmd_code, CAN_ERR_DEVICE_BUSY);
+          return;
+      }
+  #endif
+
+	// --- Состояние разрешения и применённый duty ---
+
+	/*
+	 * Выключенный или заблокированный канал сообщает duty=0.
+	 * Для SSR значение 100 означает постоянный ON.
+	 * ENABLED Пельтье допускает нулевой заданный duty.
+	 */
+	if (heater_cooler_fault_flags[channel] != CAN_HC_FAULT_NONE) {
+		state = CAN_HC_STATE_FAULT;
+	} else if (heater_cooler_enabled[channel]) {
+		state = CAN_HC_STATE_ENABLED;
+
+		if (HeaterCooler_IsPeltierChannel(channel)) {
+			duty_applied = heater_cooler_duty[channel];
+		} else {
+			duty_applied = 100U;
+		}
+	}
+
+	// --- Упаковка и завершение ответа ---
+
+	/*
+	 * Шесть байт помещаются в один DATA:
+	 * channel, duty, feedback LE, fault_flags, state.
+	 * EOT установлен, номер единственного фрагмента — 0.
+	 */
+	data[0] = channel;
+	data[1] = duty_applied;
+	data[2] = (uint8_t) (feedback_mV & 0xFFU);
+	data[3] = (uint8_t) ((feedback_mV >> 8U) & 0xFFU);
+	data[4] = heater_cooler_fault_flags[channel];
+	data[5] = state;
+
+	CAN_SendData(command->cmd_code, CAN_DATA_SEQ_EOT_MASK, data, sizeof(data));
+	CAN_SendDone(command->cmd_code, channel);
+}
+
 /*
  * Обрабатывает одну доменную команду.
  */
@@ -509,15 +591,13 @@ static void HeaterCooler_HandleCommand(const HeaterCoolerCommand_t *command) {
 		break;
 
 	case CAN_CMD_HEATCTRL_GET_STATUS:
-
+		// --- Чтение доменного состояния ---
 		/*
-		 * Реальный DATA-контракт status будет подключён
-		 * после завершения raw-to-mV для ADC feedback.
-		 *
-		 * Нельзя отправлять Дирижёру фиктивное feedback_mV.
+		 * Канал проверен, RES обновлён перед switch.
+		 * Защёлкнутая неисправность доступна для диагностики
+		 * и не запрещает получение статуса в режиме STUB.
 		 */
-		CAN_SendNack(command->cmd_code,
-		CAN_ERR_DEVICE_BUSY);
+		HeaterCooler_HandleGetStatus(command);
 		break;
 
 	case CAN_CMD_HEATCTRL_CHANNEL_SELF_TEST:

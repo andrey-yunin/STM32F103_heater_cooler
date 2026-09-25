@@ -43,6 +43,37 @@
 
 #define HEATER_COOLER_INVALID_CHANNEL 0xFFU
 
+// --- Выбор источника обратной связи Пельтье ---
+
+/*
+ * Режим выбирается при сборке прошивки.
+ *
+ * STUB предназначен для цифрового стенда без аналоговой части:
+ * доменная задача не запускает ADC, сообщает недоступное измерение
+ * и не считает отсутствие измерительного тракта неисправностью.
+ *
+ * REAL предназначен для работы с ADC1/DMA после подготовки
+ * и проверки аналоговых входов. Ошибки измерения обрабатываются
+ * доменным уровнем отдельно от штатного отсутствия ADC в STUB.
+ *
+ * Выбор режима не отключает RES, PWM fault и общую safety-логику.
+ */
+#define HEATER_COOLER_ADC_MODE_STUB 0U
+#define HEATER_COOLER_ADC_MODE_REAL 1U
+
+#define HEATER_COOLER_ADC_MODE HEATER_COOLER_ADC_MODE_STUB
+
+// --- Проверка допустимого режима при сборке ---
+
+/*
+ * Неизвестное значение является ошибкой конфигурации:
+ * автоматический переход в заглушку недопустим.
+ */
+#if (HEATER_COOLER_ADC_MODE != HEATER_COOLER_ADC_MODE_STUB) && \
+      (HEATER_COOLER_ADC_MODE != HEATER_COOLER_ADC_MODE_REAL)
+#error "Invalid HEATER_COOLER_ADC_MODE"
+#endif
+
 /*
  * Raw CAN frames are kept in the application layer so that the transport
  * task can pass a complete HAL frame to the dispatcher without reinterpretation.
