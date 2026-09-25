@@ -33,12 +33,16 @@ static bool PeltierPwm_IsValid(uint8_t channel) {
 	return channel < PELTIER_PWM_CHANNEL_COUNT;
 }
 
+// --- Преобразование duty в регистр сравнения ---
 /*
- * Преобразует duty в значение регистра сравнения таймера.
+ * При текущей настройке PWM1 счётчик проходит значения 0..ARR.
+ * CCR=0 удерживает LOW; CCR=ARR+1 удерживает HIGH весь период.
  *
- * CubeMX настроил оба таймера с периодом 15999.
- * Поэтому duty=0 даёт CCR=0, а duty=100 — CCR=15999.
+ * TIM2/TIM3 настроены с ARR=15999: значение CCR=16000
+ * помещается в регистр сравнения и соответствует ровно 100%.
+ * Диапазон duty 0..100 проверяется вызывающим кодом.
  */
+
 static void PeltierPwm_ApplyDuty(uint8_t channel, uint8_t duty_percent) {
 	TIM_HandleTypeDef *timer;
 	uint32_t period;
@@ -47,20 +51,14 @@ static void PeltierPwm_ApplyDuty(uint8_t channel, uint8_t duty_percent) {
 	timer = peltier_timers[channel];
 	period = timer->Init.Period;
 
-	/*
-	 * Значение compare рассчитывается в пределах периода таймера.
-	 * Промежуточное значение duty формирует соответствующую
-	 * длительность активного уровня PWM.
-	 */
+	// --- Расчёт длительности активного уровня ---
+	/* При 100% сохраняем ARR+1 без ограничения до ARR. */
 	compare = ((period + 1U) * duty_percent) / 100U;
-
-	/* Не допускаем выхода CCR за предел допустимого периода. */
-	if (compare > period) {
-		compare = period;
-	}
 
 	__HAL_TIM_SET_COMPARE(timer, PELTIER_PWM_TIMER_CHANNEL, compare);
 }
+
+
 
 bool PeltierPwm_Start(void) {
 	/*
