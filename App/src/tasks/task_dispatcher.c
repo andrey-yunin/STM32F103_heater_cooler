@@ -34,14 +34,12 @@
  *
  * Broadcast-адрес и адрес Дирижёра не могут быть назначены
  * исполнительной плате.
+ * F005 разрешает назначение адреса только внутри группы Heater/Cooler.
+ * Проверка диапазона не определяет, занят ли адрес другой платой.
  */
 static bool Dispatcher_IsValidNodeId(uint8_t node_id) {
-	if ((node_id < CAN_DYNAMIC_NODE_ID_MIN)
-			|| (node_id > CAN_DYNAMIC_NODE_ID_MAX)
-			|| (node_id == CAN_ADDR_CONDUCTOR)) {
-		return false;
-	}
-	return true;
+	return (node_id >= CAN_ADDR_HEATER_COOLER_BOARD_BASE)
+			&& (node_id <= CAN_ADDR_HEATER_COOLER_BOARD_LAST);
 }
 
 /*
@@ -121,10 +119,6 @@ static void Dispatcher_HandleGetDeviceInfo(void) {
 
 /*
  * F004 GET_UID.
- *
- * Полный 96-битный UID передаётся двумя фрагментами:
- * DATA 0x00 — UID[0..5];
- * DATA 0x81 — UID[6..11] и EOT.
  */
 static void Dispatcher_HandleGetUid(void) {
 	uint8_t uid[12];
@@ -257,9 +251,9 @@ static void Dispatcher_HandleServiceCommand(const ParsedCanCommand_t *command) {
 		break;
 
 	case CAN_CMD_SRV_SET_NODE_ID:
+		/* Недопустимый адрес отклоняем без изменения RAM и CAN-фильтра. */
 		if (!Dispatcher_IsValidNodeId(command->device_id)) {
-			CAN_SendNack(command->cmd_code,
-			CAN_ERR_INVALID_DEVICE_ID);
+			CAN_SendNack(command->cmd_code, CAN_ERR_INVALID_PARAM);
 			break;
 		}
 

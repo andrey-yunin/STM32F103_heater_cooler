@@ -35,12 +35,26 @@
 #define CAN_DATA_SEQ_INDEX_MASK 0x7FU
 
 /* DDS-240 node addresses. */
+/* Зарезервированные адреса DDS-240. */
 #define CAN_ADDR_BROADCAST 0x00U
 #define CAN_ADDR_CONDUCTOR 0x10U
-#define CAN_ADDR_HEATER_COOLER_BOARD 0x80U
 
-#define CAN_DYNAMIC_NODE_ID_MIN 0x02U
-#define CAN_DYNAMIC_NODE_ID_MAX 0x7FU
+/*
+ * Адреса экземпляров Heater/Cooler.
+ * Первая плата использует 0x80; локальные каналы адресуются отдельно.
+ */
+#define CAN_ADDR_HEATER_COOLER_BOARD_BASE 0x80U
+#define CAN_ADDR_HEATER_COOLER_BOARD_LAST 0x8FU
+#define CAN_ADDR_HEATER_COOLER_BOARD CAN_ADDR_HEATER_COOLER_BOARD_BASE
+
+/*
+ * Общие границы экосистемы, включая будущую группу 0x90.
+ * F005 этой платы проверяет собственный диапазон HC.
+ */
+#define CAN_DYNAMIC_NODE_ID_MIN 0x20U
+#define CAN_DYNAMIC_NODE_ID_MAX 0x9FU
+
+
 
 /* Device type identifiers returned by service command F001. */
 

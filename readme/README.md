@@ -23,6 +23,18 @@ Heater/Cooler executor documentation:
 /home/andrey/STM32CubeIDE/workspace_1.19.0/DDS-240_readme/DDS-240_eko_system/Heater_Cooler
 ```
 
+## Current checkpoint — 2026-09-29
+
+See [BENCH_CHECKPOINT_20260929.md](BENCH_CHECKPOINT_20260929.md).
+HC addresses 0x80..0x8F are implemented in F005 and Flash validation.
+Both diagnostic hooks are disabled. Normal two-channel PWM operation after
+fault tests passed CAN/SR verification. ADC remains STUB; full power-stage
+and watchdog/safety acceptance remain open.
+
+Detailed evidence: shared Heater/Cooler report sections 32–34.11.
+The shared NEXT_SESSION_PROMPT.md is the historical 28.09 checkpoint;
+section 34 of the report contains subsequent results.
+
 ## Key Entry Points
 
 DDS-240 ecosystem standard:

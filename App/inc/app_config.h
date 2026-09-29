@@ -74,6 +74,19 @@
 #error "Invalid HEATER_COOLER_ADC_MODE"
 #endif
 
+/* Только для стендового испытания watchdog. Штатное значение — 0. */
+#define APP_WATCHDOG_TEST_STALL_HC_AFTER_ENABLE 0U
+#define APP_WATCHDOG_TEST_STALL_HC_CHANNEL      1U
+
+/* W11: вход в аварийный обработчик после ENABLE, до DONE.
+ * Только для стенда; штатное значение — 0. */
+#define APP_FAULT_HANDLER_TEST_HC_AFTER_ENABLE 0U
+#define APP_FAULT_HANDLER_TEST_HC_CHANNEL      1U
+
+#if APP_WATCHDOG_TEST_STALL_HC_AFTER_ENABLE && APP_FAULT_HANDLER_TEST_HC_AFTER_ENABLE
+#error "Enable only one Heater/Cooler fault-injection hook"
+#endif
+
 /*
  * Raw CAN frames are kept in the application layer so that the transport
  * task can pass a complete HAL frame to the dispatcher without reinterpretation.

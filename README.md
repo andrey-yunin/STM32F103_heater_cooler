@@ -11,25 +11,26 @@ channels through CAN commands from the DDS-240 Conductor.
 
 The Conductor owns temperature regulation, setpoints and zone mapping. This
 executor handles low-level output control, fault latching, service commands
-and watchdog supervision. Channel feedback reporting is under development.
+and watchdog supervision. Channel status is implemented in ADC STUB mode;
+real ADC feedback integration remains open.
 
-## Current Status — 2026-09-24
+## Current Status — 2026-09-29
 
 | Area | Status |
 | --- | --- |
 | Build | Clean local build confirmed by the developer |
-| CAN transport and dispatcher | Implemented; bench validation pending |
-| Service commands `F001..F007` | Implemented, including persistent NodeID and Flash error handling |
+| CAN transport and dispatcher | Implemented; basic CAN service/domain scenarios tested |
+| Service commands `F001..F007` | Basic positive scenarios tested, including COMMIT/reset persistence and factory reset; Flash failure injection pending |
 | Heater channels 0/3 | GPIO on/off control for external SSR-25DD relays |
 | Peltier channels 1/2 | PWM duty control and active-low RES fault latching |
 | Safety | Startup/resource failure, Error_Handler and CPU fault safe-off implemented |
 | Service reset | Output activation inhibited before reboot or factory reset |
 | Watchdog | Three heartbeat clients, supervisor and hardware IWDG integrated |
-| Fault reporting foundation | RES/PWM-start fault masks implemented; status constants defined |
-| ADC | DMA driver implemented; domain integration pending |
-| Domain `GET_STATUS` | Contract defined; currently returns `DEVICE_BUSY` |
+| Fault reporting foundation | Status reports latched faults; RES behavior tested on both Peltier channels |
+| ADC | STUB selected and tested; REAL domain integration pending |
+| Domain `GET_STATUS` | STUB DATA/DONE implemented and tested; Peltier REAL still returns `DEVICE_BUSY` |
 | `CHANNEL_SELF_TEST` | Not implemented; currently returns `UNKNOWN_CMD` |
-| Bench acceptance | Not performed for this firmware milestone |
+| Bench acceptance | Digital PWM/GPIO/RES and basic service tests completed; full acceptance remains open |
 
 Static review and a clean build do not establish hardware or system acceptance.
 Separate Debug/Release acceptance and runtime tests remain open.
@@ -113,14 +114,14 @@ than a successful DONE; the accepted reset path does not resume output control.
 | ENABLE | `0x0802` | Set SSR GPIO HIGH or enable Peltier at stored duty |
 | DISABLE | `0x0803` | Switch output off; retain requested Peltier duty |
 | CHANNEL_SELF_TEST | `0x0804` | Not implemented; NACK `UNKNOWN_CMD` |
-| GET_STATUS | `0x0810` | Not implemented; NACK `DEVICE_BUSY` |
+| GET_STATUS | `0x0810` | STUB channel status DATA/DONE; Peltier REAL returns `DEVICE_BUSY` |
 | SAFE_OFF | `0x08FF` | Disable all thermal outputs and clear requested duty; retain faults |
 
 Commands use the common ACK/DATA/DONE/NACK response conventions. Transport ACK
 is not proof that the requested action succeeded. The executor reports technical
 results; the Conductor maps them to the Host API.
 
-The agreed, not yet emitted, `0x0810` channel payload is:
+The emitted `0x0810` channel DATA payload in STUB mode is:
 
 ```text
 channel:u8, duty_applied:u8, feedback_mV:u16 LE, fault_flags:u8, state:u8
@@ -167,22 +168,51 @@ handling and do not substitute for runtime fault-injection tests.
 ## Bench Plan and Next Work
 
 Stage 1 uses an STM32F103 prototype board and CAN transceiver, without analog
-or power stages. A logic analyzer will observe GPIO/PWM and injected RES inputs.
+or power stages. A logic analyzer was used to observe GPIO/PWM and injected RES inputs.
 These tests validate MCU signals, not actual SSR switching or Peltier current.
 
-Next implementation tasks:
+Current checkpoint:
 
-- add an explicit ADC stub/real selection for the prototype;
-- implement domain GET_STATUS; the stub must return `0xFFFF` feedback without
-  manufacturing an ADC fault because the analog hardware is absent;
-- integrate real ADC/DMA measurements and the ADC failure policy;
-- implement channel self-test and define fault recovery;
-- run CAN/service, safe-state and watchdog tests, including CAN/Flash load;
-- compare watchdog profiles A (500 ms / two misses) and B (1000 ms / one miss).
+- Runtime NodeID is **0x80** after FACTORY_RESET and a subsequent test of an
+  uncommitted address change. UID: `0C2207145216303030303032`.
+- ADC STUB and GET_STATUS are committed as `ea08c8b`.
+- PWM 100% correction is committed as `afc75d8`: CCR=ARR+1 produces continuous
+  HIGH. Both PWM outputs passed 30% → 100% → 0% logic-analyzer testing;
+  CAN tests rejected 101% without changing the applied duty.
+- ENABLE/DISABLE/SAFE_OFF, output independence and RES fault latching were
+  tested on the digital prototype. Basic positive F001–F007, incorrect reset
+  keys and address changes with/without COMMIT have recorded results.
+- PA4/PA5 showed about 4.25 ms HIGH during reset when connected directly to
+  the analyzer. Active MCU drive is not proven. Repeat with the real SSR input
+  circuit; early AllOff at main entry was proposed but deferred, not applied.
+
+Current addressing and safety checkpoint (2026-09-29):
+
+- F005 and Flash loading accept HC addresses **0x80..0x8F**; invalid F005
+  returns `INVALID_PARAM` (0x0006). Shared address bounds are 0x20..0x9F.
+  Invalid Flash magic, checksum or HC address loads defaults into RAM;
+  saving remains an explicit F003 operation.
+- Selected watchdog/fault-handler scenarios and recovery were bench-tested.
+  Both fault-injection flags are **0U**; TIM2 then TIM3 initialization is restored.
+  The fault-handler hook calls the C handler directly, not a hardware exception.
+- Normal operation after disabling hooks passed CAN and logic-analyzer testing:
+  channel 1 → both channels → channel 2 → SAFE_OFF; approximately 4.005 kHz,
+  30% PWM, no extra edges after stopping, complete F004/F007 responses.
+- A 10 kOhm PA6-to-GND resistor eliminated reset HIGH on that pin in three
+  fault/reset cycles without affecting PWM. PA15 without the resistor retained
+  the pulse. This is a digital-bench result, not complete power-stage acceptance.
+- The RCC reset-cause snapshot is retained for diagnostics. A production-build
+  guard against enabled test hooks has not been implemented.
+
+See [readme/BENCH_CHECKPOINT_20260929.md](readme/BENCH_CHECKPOINT_20260929.md)
+for the checkpoint and hook procedure. Shared ecosystem report sections 32–34.11
+contain measurements and artifacts. Remaining work includes real ADC/DMA,
+channel self-test/fault recovery, the remaining watchdog/safety matrix and
+analog, power and thermal acceptance with the assembled output circuits.
 
 A JDS6600 Lite and oscilloscope are available for later ADC input tests through
 an independently checked input network. That setup is not assembled or validated.
-The ADC stub is planned, not yet implemented. Full analog, power and thermal
+The ADC stub is implemented and tested. Full analog, power and thermal
 acceptance remains a separate stage.
 
 ## Repository Layout

@@ -31,6 +31,10 @@
 #include "cmsis_os.h"
 #include "main.h"
 
+#if APP_FAULT_HANDLER_TEST_HC_AFTER_ENABLE
+#include "stm32f1xx_it.h"
+#endif
+
 #include "drivers/heater_outputs.h"
 #include "drivers/peltier_pwm.h"
 #include "drivers/peltier_res.h"
@@ -434,6 +438,34 @@ static void HeaterCooler_HandleGetStatus(const HeaterCoolerCommand_t *command) {
 	CAN_SendDone(command->cmd_code, channel);
 }
 
+#if APP_WATCHDOG_TEST_STALL_HC_AFTER_ENABLE
+static void HeaterCooler_TestStallForWatchdog(uint8_t channel)
+{
+    if (channel != APP_WATCHDOG_TEST_STALL_HC_CHANNEL) {
+        return;
+    }
+
+    /* W09: busy loop без heartbeat и без освобождения процессора.
+     * Прерывания разрешены; supervisor должен вытеснить эту задачу. */
+    for (;;) {
+        __NOP();
+    }
+}
+#endif
+
+#if APP_FAULT_HANDLER_TEST_HC_AFTER_ENABLE
+static void HeaterCooler_TestFaultAfterEnable(uint8_t channel)
+{
+    if (channel != APP_FAULT_HANDLER_TEST_HC_CHANNEL) {
+        return;
+    }
+
+    /* По образцу Pumps: проверяем safe-off и аварийный цикл обработчика.
+     * Это прямой вызов C-функции, не аппаратная генерация исключения. */
+    HardFault_Handler();
+}
+#endif
+
 /*
  * Обрабатывает одну доменную команду.
  */
@@ -568,7 +600,15 @@ static void HeaterCooler_HandleCommand(const HeaterCoolerCommand_t *command) {
 
 		heater_cooler_enabled[channel] = true;
 
+#if APP_FAULT_HANDLER_TEST_HC_AFTER_ENABLE
+        HeaterCooler_TestFaultAfterEnable(channel);
+#endif
+
 		CAN_SendDone(command->cmd_code, channel);
+
+#if APP_WATCHDOG_TEST_STALL_HC_AFTER_ENABLE
+        HeaterCooler_TestStallForWatchdog(channel);
+#endif
 		break;
 
 	case CAN_CMD_HEATCTRL_DISABLE:

@@ -6,6 +6,7 @@
  */
 
 #include "app_flash.h"
+#include "can_protocol.h"
 
 #include "cmsis_os.h"
 #include "main.h"
@@ -67,25 +68,41 @@ void AppConfig_GetMCU_UID(uint8_t *out_uid) {
 
 /* --- Загрузка конфигурации из Flash и создание Mutex --- */
 
+
+/* --- Загрузка конфигурации из Flash и создание Mutex --- */
 void AppConfig_Init(void) {
-	AppConfig_t *flash_config;
+	    const AppConfig_t *flash_config;
 
-	configMutex = osMutexNew(&configMutex_attr);
+	    configMutex = osMutexNew(&configMutex_attr);
 
-	if (configMutex == NULL) {
-		Error_Handler();
-		return;
-	}
+	    if (configMutex == NULL) {
+	        Error_Handler();
+	        return;
+	    }
 
-	flash_config = (AppConfig_t*) APP_CONFIG_FLASH_ADDR;
+	    flash_config = (const AppConfig_t *) APP_CONFIG_FLASH_ADDR;
 
-	if ((flash_config->magic == APP_CONFIG_MAGIC)
-			&& (flash_config->checksum == CalculateChecksum(flash_config))) {
-		memcpy(&g_app_config, flash_config, sizeof(g_app_config));
-	} else {
-		LoadDefaults();
-	}
+	    /*
+	     * Magic и CRC подтверждают формат и целостность конфигурации.
+	     * Дополнительно проверяем принадлежность NodeID группе HC:
+	     * старый адрес чужого типа нельзя принимать даже с правильной CRC.
+	     *
+	     * При отказе загружаем заводскую конфигурацию только в RAM.
+	     * Запись во Flash остаётся отдельной операцией F003.
+	     */
+	    if ((flash_config->magic == APP_CONFIG_MAGIC)
+	            && (flash_config->checksum == CalculateChecksum(flash_config))
+	            && (flash_config->performer_id
+	                    >= CAN_ADDR_HEATER_COOLER_BOARD_BASE)
+	            && (flash_config->performer_id
+	                    <= CAN_ADDR_HEATER_COOLER_BOARD_LAST)) {
+	        memcpy(&g_app_config, flash_config, sizeof(g_app_config));
+	    } else {
+	        LoadDefaults();
+	    }
 }
+
+
 
 /* --- Потокобезопасное чтение текущего NodeID --- */
 
