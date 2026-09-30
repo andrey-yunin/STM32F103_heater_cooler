@@ -1,5 +1,29 @@
 # DDS-240 Heater/Cooler Executor
 
+## Current checkpoint — 2026-09-30: paused pending complete board assembly
+
+This section supersedes historical statuses below, including STUB/REAL and
+REAL-GET_STATUS-pending descriptions. ADC/DMA is now connected unconditionally;
+nonblocking acquisition, last-good sample aging and 0810 DATA/DONE are implemented.
+Normal acquisition period/max age are provisionally 100/300 ms. ADC diagnostic
+errors do not autonomously disable outputs or latch faults; Conductor owns that
+policy. Existing RES/watchdog protections remain in place.
+
+All ADC/watchdog/fault injection hooks are disabled. The user loaded the normal
+firmware. Debug build/model checks and the selected CAN tests passed, including
+aging/recovery, invalid parameters and enabled/disabled status of all four channels.
+Analog accuracy and load operation are not established by these CAN results.
+
+**HC work is paused until the complete power board is assembled. Release is
+postponed until full verification.** Full safety/watchdog acceptance, self-test,
+analog/power acceptance and Conductor integration remain open.
+
+See [checkpoint and evidence](readme/BENCH_CHECKPOINT_20260930.md).
+HC is a reference for verified common blocks, not a fully accepted production board.
+The next separate activity is discussion of the Thermo unification audit.
+
+---
+
 ![MCU](https://img.shields.io/badge/MCU-STM32F103C8T6-03234B)
 ![RTOS](https://img.shields.io/badge/RTOS-FreeRTOS%20CMSIS--V2-0B6E4F)
 ![CAN](https://img.shields.io/badge/CAN-1%20Mbit%2Fs-2E6FBB)

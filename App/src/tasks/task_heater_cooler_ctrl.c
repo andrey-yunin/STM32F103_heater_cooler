@@ -24,6 +24,7 @@
 #include "tasks/task_heater_cooler_ctrl.h"
 // --- Публикация прогресса доменной задачи ---
 #include "tasks/task_watchdog.h"
+#include "drivers/peltier_adc.h"
 #include "app_config.h"
 #include "app_queues.h"
 #include "app_safety.h"
@@ -54,6 +55,220 @@
  * четыре байта параметра и один резервный байт.
  */
 #define HEATER_COOLER_COMMAND_DATA_LEN 5U
+
+// --- Достоверность сохранённого измерения ---
+
+/*
+ * Описывает пригодность сохранённой пары для использования.
+ * Не является состоянием ADC/DMA или неисправностью силового выхода.
+ */
+typedef enum {
+	HEATER_COOLER_SAMPLE_EMPTY = 0, /* Успешных измерений ещё нет. */
+	HEATER_COOLER_SAMPLE_VALID, /* Сохранена корректная пара. */
+	HEATER_COOLER_SAMPLE_ERROR, /* Нет успешной пары; попытка завершилась ошибкой. */
+	HEATER_COOLER_SAMPLE_STALE /* Превышен допустимый возраст данных. */
+} HeaterCoolerSampleStatus_t;
+
+// --- Последний результат измерения двух входов ---
+
+/*
+ * Хранит одну последнюю пару результатов, без накопления истории.
+ *
+ * Индекс 0: PA0, rank 1, логический канал Пельтье 1.
+ * Индекс 1: PA1, rank 2, логический канал Пельтье 2.
+ *
+ * sample_started_ms — HAL tick при запуске успешного измерения,
+ * а не время последующего копирования его результата.
+ *
+ * Использовать значения можно только при status == VALID
+ * и после проверки их возраста.
+ *
+ * Структуру читает и изменяет только задача Heater/Cooler.
+ * DMA и обработчики прерываний к ней не обращаются.
+ */
+typedef struct {
+	uint16_t raw[PELTIER_ADC_CHANNEL_COUNT];
+	uint16_t feedback_mV[PELTIER_ADC_CHANNEL_COUNT];
+	uint32_t sample_started_ms;
+	HeaterCoolerSampleStatus_t status;
+} HeaterCoolerSample_t;
+
+// --- Период измерений и допустимый возраст результата ---
+
+/* Интервалы HAL tick в миллисекундах, не тики RTOS. */
+#define HEATER_COOLER_ADC_PERIOD_MS 100U
+#define HEATER_COOLER_ADC_MAX_AGE_MS 300U
+
+// --- Хранилище последней пары и состояние обслуживания ---
+
+/*
+ * Единственный владелец — задача Heater/Cooler.
+ * DMA пишет в отдельный буфер драйвера. Историю не накапливаем.
+ */
+static HeaterCoolerSample_t heater_cooler_sample = { .status =
+		HEATER_COOLER_SAMPLE_EMPTY };
+
+static bool heater_cooler_adc_prepared;
+static bool heater_cooler_adc_pending;
+static bool heater_cooler_adc_attempted;
+static uint32_t heater_cooler_adc_attempt_ms;
+static uint32_t heater_cooler_adc_started_ms;
+
+// --- Результат последней завершённой попытки ---
+
+/* IDLE: попыток ещё не было; READY: успех; ERROR: отказ обновления. */
+static PeltierAdcResult_t heater_cooler_adc_last_result = PELTIER_ADC_IDLE;
+
+// --- Регистрация отказа обновления ---
+
+/*
+ * Сохраняет прежнюю успешную пару и её время.
+ * Пригодность сохранённой пары определяется отдельно по возрасту.
+ */
+static void HeaterCooler_RecordAdcError(void) {
+	heater_cooler_adc_last_result = PELTIER_ADC_ERROR;
+
+	if (heater_cooler_sample.status == HEATER_COOLER_SAMPLE_EMPTY) {
+		heater_cooler_sample.status = HEATER_COOLER_SAMPLE_ERROR;
+	}
+}
+
+// --- Публикация полного результата ---
+
+/*
+ * Вызывается только после READY. Сначала готовим всю пару локально.
+ * При ошибке сохраняем прежнюю пару и её исходное время.
+ */
+static void HeaterCooler_StoreAdcFrame(const PeltierAdcFrame_t *frame) {
+	HeaterCoolerSample_t sample = { 0 };
+
+	for (uint8_t index = 0U; index < PELTIER_ADC_CHANNEL_COUNT; index++) {
+		sample.raw[index] = frame->raw[index];
+
+		if (!PeltierAdc_RawTo_mV(frame->raw[index],
+				&sample.feedback_mV[index])) {
+			HeaterCooler_RecordAdcError();
+			return;
+		}
+	}
+
+	sample.sample_started_ms = heater_cooler_adc_started_ms;
+
+	sample.status =
+			((uint32_t) (HAL_GetTick() - sample.sample_started_ms)
+					>= HEATER_COOLER_ADC_MAX_AGE_MS) ?
+					HEATER_COOLER_SAMPLE_STALE : HEATER_COOLER_SAMPLE_VALID;
+
+	heater_cooler_sample = sample;
+	heater_cooler_adc_last_result = PELTIER_ADC_READY;
+}
+
+// --- Обслуживание ADC без ожидания завершения измерения ---
+
+/*
+ * Вызывается на каждом проходе доменной задачи.
+ * Одна попытка на период; пропущенные периоды не догоняем.
+ * После ошибки повторно готовим ADC перед следующей попыткой.
+ * HAL Init/Start/Stop синхронны, но цикла ожидания DMA здесь нет.
+ * CAN, duty и неисправности силовых выходов не изменяем.
+ */
+static void HeaterCooler_ServiceAdc(void) {
+	uint32_t now_ms = HAL_GetTick();
+
+	if (AppSafety_IsResetPending()) {
+		if (heater_cooler_adc_pending) {
+			(void) PeltierAdc_CancelFrame();
+		}
+
+		heater_cooler_adc_pending = false;
+		heater_cooler_adc_prepared = false;
+		heater_cooler_sample.status = HEATER_COOLER_SAMPLE_ERROR;
+		return;
+	}
+
+	if ((heater_cooler_sample.status == HEATER_COOLER_SAMPLE_VALID)
+			&& ((uint32_t) (now_ms - heater_cooler_sample.sample_started_ms)
+					>= HEATER_COOLER_ADC_MAX_AGE_MS)) {
+		heater_cooler_sample.status = HEATER_COOLER_SAMPLE_STALE;
+	}
+
+
+#if APP_ADC_TEST_FIXED_FEEDBACK
+	// --- Тестовая подстановка вместо реального измерения ---
+	/*
+	 * Проверяет путь RAM -> GET_STATUS -> CAN без аналогового сигнала.
+	 * Период задаёт APP_ADC_TEST_REFRESH_MS; raw не является измерением.
+	 * Между обновлениями время пары неизменно, ошибку определяет штатный код.
+	 * Проверка reset выше сохраняется; выходами хук не управляет.
+	 */
+	if (!heater_cooler_adc_attempted
+			|| ((uint32_t)(now_ms - heater_cooler_adc_attempt_ms)
+					>= APP_ADC_TEST_REFRESH_MS)) {
+		HeaterCoolerSample_t sample = {
+			.raw = {0U, 0U},
+			.feedback_mV = {1000U, 2000U},
+			.sample_started_ms = now_ms,
+			.status = HEATER_COOLER_SAMPLE_VALID
+		};
+		heater_cooler_sample = sample;
+		heater_cooler_adc_attempted = true;
+		heater_cooler_adc_attempt_ms = now_ms;
+		heater_cooler_adc_last_result = PELTIER_ADC_READY;
+	}
+	return;
+#endif
+
+
+	if (heater_cooler_adc_pending) {
+		PeltierAdcFrame_t frame;
+		PeltierAdcResult_t result = PeltierAdc_PollFrame(&frame);
+
+		if (result == PELTIER_ADC_BUSY) {
+			return;
+		}
+
+		heater_cooler_adc_pending = false;
+
+		if (result == PELTIER_ADC_READY) {
+			HeaterCooler_StoreAdcFrame(&frame);
+		} else {
+			/* ERROR или неожиданный IDLE: нового измерения нет. */
+			HeaterCooler_RecordAdcError();
+			heater_cooler_adc_prepared = false;
+		}
+
+		return;
+	}
+
+	if (heater_cooler_adc_attempted
+			&& ((uint32_t) (now_ms - heater_cooler_adc_attempt_ms)
+					< HEATER_COOLER_ADC_PERIOD_MS)) {
+		return;
+	}
+
+	/* Ограничиваем частоту попыток даже при отказе подготовки ADC. */
+	heater_cooler_adc_attempted = true;
+	heater_cooler_adc_attempt_ms = now_ms;
+
+	if (!heater_cooler_adc_prepared) {
+		heater_cooler_adc_prepared = PeltierAdc_Init();
+
+		if (!heater_cooler_adc_prepared) {
+			HeaterCooler_RecordAdcError();
+			return;
+		}
+	}
+
+	heater_cooler_adc_started_ms = HAL_GetTick();
+
+	if (!PeltierAdc_StartFrame()) {
+		HeaterCooler_RecordAdcError();
+		heater_cooler_adc_prepared = false;
+		return;
+	}
+
+	heater_cooler_adc_pending = true;
+}
 
 /*
  * Состояние четырёх логических каналов.
@@ -363,7 +578,8 @@ static void HeaterCooler_HandleSafeOff(const HeaterCoolerCommand_t *command) {
  * Вызывается только доменной задачей после обновления RES.
  *
  * Показывает состояние управления, а не фактическую мощность нагрузки.
- * Fault имеет приоритет над ENABLED; чтение статуса fault не очищает.
+ * Защёлкнутая блокировка имеет приоритет над ENABLED.
+ * Диагностика ADC в ответе сама по себе не меняет выход или latch.
  * ACK уже отправлен Dispatcher, здесь формируются DATA и DONE либо NACK.
  */
 static void HeaterCooler_HandleGetStatus(const HeaterCoolerCommand_t *command) {
@@ -372,6 +588,7 @@ static void HeaterCooler_HandleGetStatus(const HeaterCoolerCommand_t *command) {
 	uint8_t duty_applied = 0U;
 	uint8_t state = CAN_HC_STATE_OFF;
 	uint16_t feedback_mV = CAN_HC_FEEDBACK_UNAVAILABLE_MV;
+	uint8_t report_fault_flags = heater_cooler_fault_flags[channel];
 
 	// --- Проверка параметров запроса ---
 
@@ -384,22 +601,26 @@ static void HeaterCooler_HandleGetStatus(const HeaterCoolerCommand_t *command) {
 		return;
 	}
 
-	// --- Граница подключения реального измерения ---
+	// --- Чтение последнего успешного измерения ---
 
 	/*
-	 * В STUB ADC не вызывается, feedback остаётся недоступным
-	 * без установки ADC fault.
-	 *
-	 * REAL для Пельтье пока не интегрирован: явно отклоняем запрос,
-	 * чтобы выбранный реальный режим не работал скрыто как заглушка.
-	 * У SSR измерительного канала нет в любом режиме.
+	 * Запрос Дирижёра не запускает ADC и не меняет расписание.
+	 * Ошибка обновления не запрещает выдачу ещё пригодной пары.
+	 * Недоступность ADC отражаем только в ответе, без изменения latch.
+	 * SSR оставляет feedback=0xFFFF и не получает ADC fault.
 	 */
-#if (HEATER_COOLER_ADC_MODE == HEATER_COOLER_ADC_MODE_REAL)
-      if (HeaterCooler_IsPeltierChannel(channel)) {
-          CAN_SendNack(command->cmd_code, CAN_ERR_DEVICE_BUSY);
-          return;
-      }
-  #endif
+	if (HeaterCooler_IsPeltierChannel(channel)) {
+		uint32_t age_ms = (uint32_t) (HAL_GetTick()
+				- heater_cooler_sample.sample_started_ms);
+
+		if ((heater_cooler_sample.status == HEATER_COOLER_SAMPLE_VALID)
+				&& (age_ms < HEATER_COOLER_ADC_MAX_AGE_MS)) {
+			uint8_t index = HeaterCooler_ToPeltierChannel(channel);
+			feedback_mV = heater_cooler_sample.feedback_mV[index];
+		} else if (heater_cooler_sample.status != HEATER_COOLER_SAMPLE_EMPTY) {
+			report_fault_flags |= CAN_HC_FAULT_ADC;
+		}
+	}
 
 	// --- Состояние разрешения и применённый duty ---
 
@@ -431,7 +652,7 @@ static void HeaterCooler_HandleGetStatus(const HeaterCoolerCommand_t *command) {
 	data[1] = duty_applied;
 	data[2] = (uint8_t) (feedback_mV & 0xFFU);
 	data[3] = (uint8_t) ((feedback_mV >> 8U) & 0xFFU);
-	data[4] = heater_cooler_fault_flags[channel];
+	data[4] = report_fault_flags;
 	data[5] = state;
 
 	CAN_SendData(command->cmd_code, CAN_DATA_SEQ_EOT_MASK, data, sizeof(data));
@@ -634,8 +855,7 @@ static void HeaterCooler_HandleCommand(const HeaterCoolerCommand_t *command) {
 		// --- Чтение доменного состояния ---
 		/*
 		 * Канал проверен, RES обновлён перед switch.
-		 * Защёлкнутая неисправность доступна для диагностики
-		 * и не запрещает получение статуса в режиме STUB.
+		 * Формирование ответа выполняет обработчик GET_STATUS.
 		 */
 		HeaterCooler_HandleGetStatus(command);
 		break;
@@ -714,6 +934,13 @@ void app_start_task_heater_cooler_ctrl(void *argument) {
 		 */
 
 		HeaterCooler_UpdateResFaults();
+
+		// --- Обслуживание измерительного тракта ---
+		/*
+		 * RES уже проверен. Получаем готовый кадр или запускаем
+		 * очередное измерение, затем продолжаем обработку команд.
+		 */
+		HeaterCooler_ServiceAdc();
 
 		queue_status = osMessageQueueGet(heater_cooler_queueHandle, &command,
 		NULL, service_wait_ticks);

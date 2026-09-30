@@ -1,5 +1,14 @@
 # DDS-240 shared documentation pointer
 
+## Current checkpoint — 2026-09-30
+
+[HC checkpoint](BENCH_CHECKPOINT_20260930.md) is the current firmware-local
+summary. Work is paused pending complete power-board assembly; Release is deferred.
+ADC/0810 is implemented and selected CAN checks passed. Full acceptance is open.
+The 2026-09-29 checkpoint and older references below are historical.
+
+---
+
 This project uses the shared DDS-240 documentation folder from the STM32CubeIDE
 workspace instead of keeping a local copy of ecosystem documents.
 

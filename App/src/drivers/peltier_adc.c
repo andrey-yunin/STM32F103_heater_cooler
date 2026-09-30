@@ -44,7 +44,6 @@ extern ADC_HandleTypeDef hadc1;
  */
 #define PELTIER_ADC_DMA_INVALID_RAW 0xFFFFU
 
-
 /*
  * Буфер DMA должен быть статическим:
  * DMA продолжает обращаться к нему после выхода
@@ -63,165 +62,245 @@ static volatile bool peltier_adc_dma_complete;
 static volatile bool peltier_adc_dma_error;
 static volatile bool peltier_adc_transfer_active;
 
-/* Проверяет локальный индекс ADC-канала. */
-static bool PeltierAdc_IsValid(uint8_t channel)
+// --- Готовность измерительного тракта ---
+
+/* Меняется только задачей-владельцем, не из DMA callback. */
+static bool peltier_adc_initialized;
+
+// --- Время начала текущей попытки ---
+
+/* Используется для проверки тайм-аута без ожидания в цикле. */
+static uint32_t peltier_adc_start_ms;
+
+
+// --- Подготовка ADC перед измерениями ---
+
+/*
+ * Не запускает измерение и не меняет конфигурацию каналов.
+ * Готовность подтверждается успешной калибровкой и остановкой.
+ * Повторная подготовка допускается только вне активной передачи.
+ */
+bool PeltierAdc_Init(void) {
+	HAL_StatusTypeDef calibration_status;
+	HAL_StatusTypeDef stop_status;
+
+	if (peltier_adc_transfer_active) {
+		return false;
+	}
+
+	peltier_adc_initialized = false;
+
+	if ((hadc1.Instance != ADC1) || (hadc1.DMA_Handle == NULL)) {
+		return false;
+	}
+
+	/* Калибровку начинаем только после подтверждённой остановки. */
+	if (HAL_ADC_Stop_DMA(&hadc1) != HAL_OK) {
+		return false;
+	}
+
+	peltier_adc_dma_complete = false;
+	peltier_adc_dma_error = false;
+
+	calibration_status = HAL_ADCEx_Calibration_Start(&hadc1);
+
+	/* Остановка выполняется также при ошибке калибровки. */
+	stop_status = HAL_ADC_Stop_DMA(&hadc1);
+
+	peltier_adc_initialized = (calibration_status == HAL_OK)
+			&& (stop_status == HAL_OK);
+
+	return peltier_adc_initialized;
+}
+
+// --- Завершение аппаратного обмена ---
+
+/*
+ * Закрывает приём callback и останавливает ADC/DMA.
+ * Если остановка не подтверждена, новые измерения запрещаются
+ * до успешного PeltierAdc_Init().
+ */
+static bool PeltierAdc_StopTransfer(void)
 {
-	return channel < PELTIER_ADC_CHANNEL_COUNT;
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    peltier_adc_transfer_active = false;
+    __DMB();
+    __set_PRIMASK(primask);
+
+    HAL_StatusTypeDef status = HAL_ADC_Stop_DMA(&hadc1);
+
+    peltier_adc_dma_complete = false;
+    peltier_adc_dma_error = false;
+
+    if (status != HAL_OK) {
+        peltier_adc_initialized = false;
+        return false;
+    }
+
+    return true;
+}
+
+// --- Запуск одного полного кадра ---
+
+/*
+ * Запускает два преобразования PA0/PA1 и сразу возвращается.
+ * До получения или отмены результата повторный запуск запрещён.
+ * Состояние выходов и CAN здесь не изменяется.
+ */
+bool PeltierAdc_StartFrame(void)
+{
+    if (!peltier_adc_initialized || peltier_adc_transfer_active) {
+        return false;
+    }
+
+    for (uint8_t index = 0U;
+            index < PELTIER_ADC_CHANNEL_COUNT; index++) {
+        peltier_adc_dma_buffer[index] = PELTIER_ADC_DMA_INVALID_RAW;
+    }
+
+    peltier_adc_dma_complete = false;
+    peltier_adc_dma_error = false;
+    peltier_adc_start_ms = HAL_GetTick();
+    peltier_adc_transfer_active = true;
+    __DMB();
+
+    if (HAL_ADC_Start_DMA(&hadc1,
+            (uint32_t *)(void *)peltier_adc_dma_buffer,
+            PELTIER_ADC_CHANNEL_COUNT) != HAL_OK) {
+        /* Неуспешный запуск также требует остановки перед повтором. */
+        (void)PeltierAdc_StopTransfer();
+        return false;
+    }
+
+    return true;
+}
+
+// --- Проверка результата без ожидания DMA ---
+
+/*
+ * BUSY: вызывающая задача продолжает свою работу и проверяет позже.
+ * READY: полный проверенный кадр передан один раз.
+ * ERROR: попытка завершена без достоверного результата.
+ * При NULL возвращается ERROR без отмены текущего обмена.
+ */
+PeltierAdcResult_t PeltierAdc_PollFrame(PeltierAdcFrame_t *out_frame)
+{
+    if ((out_frame == NULL) || !peltier_adc_initialized) {
+        return PELTIER_ADC_ERROR;
+    }
+
+    if (!peltier_adc_transfer_active) {
+        return PELTIER_ADC_IDLE;
+    }
+
+    uint32_t now_ms = HAL_GetTick();
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    bool complete = peltier_adc_dma_complete;
+    bool error = peltier_adc_dma_error;
+
+    /*
+     * Уже готовый кадр проверяем независимо от задержки вызова Poll.
+     * Unsigned-разность сохраняет работу при переполнении HAL tick.
+     */
+    if (!complete && !error
+            && ((uint32_t)(now_ms - peltier_adc_start_ms)
+                    < PELTIER_ADC_DMA_TIMEOUT_MS)) {
+        __set_PRIMASK(primask);
+        return PELTIER_ADC_BUSY;
+    }
+
+    /* Снимок результата и закрытие callback выполняются неделимо. */
+    uint32_t remaining = __HAL_DMA_GET_COUNTER(hadc1.DMA_Handle);
+    peltier_adc_transfer_active = false;
+    __DMB();
+    __set_PRIMASK(primask);
+
+    bool stopped = PeltierAdc_StopTransfer();
+
+    if (!stopped || error || !complete || (remaining != 0U)) {
+        return PELTIER_ADC_ERROR;
+    }
+
+    /*
+     * Сначала проверяем оба значения во временном кадре.
+     * Частичный результат в out_frame не записываем.
+     */
+    __DMB();
+    PeltierAdcFrame_t frame;
+
+    for (uint8_t index = 0U;
+            index < PELTIER_ADC_CHANNEL_COUNT; index++) {
+        frame.raw[index] = peltier_adc_dma_buffer[index];
+
+        if (frame.raw[index] > PELTIER_ADC_MAX_RAW) {
+            return PELTIER_ADC_ERROR;
+        }
+    }
+
+    *out_frame = frame;
+    return PELTIER_ADC_READY;
+}
+
+// --- Отмена текущего измерения ---
+
+/*
+ * Останавливает передачу и отбрасывает результат.
+ * Повторная отмена при отсутствии кадра безопасна.
+ * Не снимает неисправности каналов и не управляет выходами.
+ */
+bool PeltierAdc_CancelFrame(void)
+{
+    if (!peltier_adc_initialized) {
+        return false;
+    }
+
+    if (!peltier_adc_transfer_active) {
+        return true;
+    }
+
+    return PeltierAdc_StopTransfer();
+}
+
+// --- Пересчёт готового результата в милливольты ---
+
+/*
+ * Пересчитывает уже полученное значение ADC.
+ * Измерение не запускает, состоянием ADC и выходов не управляет.
+ * При ошибке значение по out_mV не изменяется.
+ */
+bool PeltierAdc_RawTo_mV(uint16_t raw, uint16_t *out_mV)
+{
+    if ((out_mV == NULL) || (raw > PELTIER_ADC_MAX_RAW)) {
+        return false;
+    }
+
+    *out_mV = (uint16_t)(((uint32_t)raw * PELTIER_ADC_VDDA_MV
+            + (PELTIER_ADC_MAX_RAW / 2U)) / PELTIER_ADC_MAX_RAW);
+
+    return true;
 }
 
 /*
- * Подготавливает состояние перед запуском новой DMA-последовательности.
+ * Callback вызывается HAL после полного DMA-переноса.
  *
- * Старый буфер нельзя принимать за новое измерение,
- * поэтому перед каждым запуском он заполняется недействительным
- * значением 0xFFFF.
+ * К этому моменту DMA уже записал оба значения:
+ * raw[0] соответствует rank 1,
+ * raw[1] соответствует rank 2.
  */
-static void PeltierAdc_PrepareTransfer(void)
-{
-	for (uint8_t index = 0U;
-			index < PELTIER_ADC_CHANNEL_COUNT;
-			index++)
-		{
-		peltier_adc_dma_buffer[index] =
-  				PELTIER_ADC_DMA_INVALID_RAW;
-  	}
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) {
+	if ((hadc == &hadc1) && peltier_adc_transfer_active) {
+		/*
+		 * Барьер памяти гарантирует, что записи DMA в буфер
+		 * наблюдаются CPU до обработки флага завершения.
+		 */
+		__DMB();
 
-  	peltier_adc_dma_complete = false;
-  	peltier_adc_dma_error = false;
-  	peltier_adc_transfer_active = true;
-}
-
-/*
- * Выполняет одну попытку получения полного DMA-кадра.
- *
- * HAL_ADC_Start_DMA() сам выполняет правильный порядок запуска:
- * сначала настраивает DMA на передачу ADC1->DR,
- * затем запускает ADC-преобразование.
- */
-static bool PeltierAdc_ReadSequenceOnce(
-		uint16_t samples[PELTIER_ADC_CHANNEL_COUNT])
-{
-	uint32_t start_time_ms;
-  	bool frame_complete;
-  	bool transfer_error;
-  	HAL_StatusTypeDef stop_status;
-
-  	/*
-  	 * Одновременный запуск двух последовательностей недопустим:
-  	 * второй запуск мог бы изменить общий DMA-буфер.
-  	 */
-  	if (peltier_adc_transfer_active)
-  	{
-  		return false;
-  	}
-
-  	/* Очищаем старое состояние и старые результаты. */
-  	PeltierAdc_PrepareTransfer();
-
-  	/*
-  	 * Передаём DMA адрес ADC1->DR, адрес буфера и длину
-  	 * полной последовательности из двух half-word значений.
-  	 */
-  	if (HAL_ADC_Start_DMA(&hadc1,
-  			(uint32_t *)(void *)peltier_adc_dma_buffer,
-  			PELTIER_ADC_CHANNEL_COUNT) != HAL_OK)
-  	{
-  		peltier_adc_transfer_active = false;
-  		return false;
-  	}
-
-  	start_time_ms = HAL_GetTick();
-
-  	/*
-  	 * Ожидаем именно callback полного DMA-кадра.
-  	 *
-  	 * Здесь нет HAL_ADC_PollForConversion() и нет чтения DR
-  	 * программой после каждого rank. Значения переносит DMA.
-  	 */
-  	while (!peltier_adc_dma_complete &&
-  			!peltier_adc_dma_error)
-  	{
-  		/*
-  		 * Проверка времени выполняется по unsigned-разности,
-  		 * поэтому корректно работает и при переполнении HAL tick.
-  		 */
-  		if ((HAL_GetTick() - start_time_ms) >=
-  				PELTIER_ADC_DMA_TIMEOUT_MS)
-  		{
-  			break;
-  		}
-  	}
-
-  	/*
-  	 * Сохраняем состояние до остановки ADC/DMA.
-  	 * После тайм-аута остановка может прервать незавершённый кадр.
-  	 */
-  	frame_complete = peltier_adc_dma_complete;
-  	transfer_error = peltier_adc_dma_error;
-
-  	/*
-  	 * В Normal mode DMA после полного кадра уже остановлен.
-  	 * После ошибки или тайм-аута HAL_ADC_Stop_DMA()
-  	 * дополнительно прекращает возможное незавершённое преобразование.
-  	 */
-  	stop_status = HAL_ADC_Stop_DMA(&hadc1);
-
-  	/* После остановки текущая передача больше не считается активной. */
-  	peltier_adc_transfer_active = false;
-
-  	/*
-  	 * Принимаем только полный кадр без ошибки и только после
-  	 * успешной остановки ADC/DMA.
-  	 */
-  	if ((stop_status != HAL_OK) ||
-  			!frame_complete ||
-  			transfer_error)
-  	{
-  		return false;
-  	}
-
-  	/*
-  	 * Проверяем каждый результат.
-  	 *
-  	 * Если DMA записал только часть кадра, остальной элемент
-  	 * останется равен 0xFFFF и будет отвергнут этим условием.
-  	 */
-  	for (uint8_t index = 0U;
-  			index < PELTIER_ADC_CHANNEL_COUNT;
-  			index++)
-  	{
-  		if (peltier_adc_dma_buffer[index] >
-  				PELTIER_ADC_MAX_RAW)
-  		{
-  			return false;
-  		}
-
-  		samples[index] = peltier_adc_dma_buffer[index];
-  	}
-
-  	return true;
-  }
-
-  /*
-   * Callback вызывается HAL после полного DMA-переноса.
-   *
-   * К этому моменту DMA уже записал оба значения:
-   * raw[0] соответствует rank 1,
-   * raw[1] соответствует rank 2.
-   */
-void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
-{
-	if ((hadc == &hadc1) &&
-  			peltier_adc_transfer_active)
-  	{
-  		/*
-  		 * Барьер памяти гарантирует, что записи DMA в буфер
-  		 * наблюдаются CPU до обработки флага завершения.
-  		 */
-  		__DMB();
-
-  		peltier_adc_dma_complete = true;
-  	}
+		peltier_adc_dma_complete = true;
+	}
 }
 
 /*
@@ -230,148 +309,11 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
  * Ошибочный или неполный кадр никогда не передаётся
  * вызывающему коду как достоверное измерение.
  */
-void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)
-{
-	if ((hadc == &hadc1) &&
-  			peltier_adc_transfer_active)
-  	{
-  		peltier_adc_dma_error = true;
-  	}
+void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc) {
+	if ((hadc == &hadc1) && peltier_adc_transfer_active) {
+		peltier_adc_dma_error = true;
+	}
 }
 
-bool PeltierAdc_ReadFrame(PeltierAdcFrame_t *out_frame)
-{
-	uint16_t samples[PELTIER_ADC_CHANNEL_COUNT];
 
-  	/* Проверяем адрес структуры результата. */
-  	if (out_frame == NULL)
-  	{
-  		return false;
-  	}
-
-  	/*
-  	 * Очищаем выходную структуру до начала работы.
-  	 * Значения считаются действительными только при возврате true.
-  	 */
-  	for (uint8_t index = 0U;
-  			index < PELTIER_ADC_CHANNEL_COUNT;
-  			index++)
-  	{
-  		out_frame->raw[index] = 0U;
-  	}
-
-  	/*
-  	 * Повторяем полный кадр целиком.
-  	 *
-  	 * Нельзя повторять только один rank:
-  	 * это нарушило бы соответствие порядка измерений
-  	 * и положения в DMA-буфере.
-  	 */
-  	for (uint8_t attempt = 0U;
-  			attempt <= PELTIER_ADC_DMA_RETRY_COUNT;
-  			attempt++)
-  	{
-  		if (PeltierAdc_ReadSequenceOnce(samples))
-  		{
-  			/*
-  			 * Копируем кадр только после полной проверки
-  			 * обоих DMA-результатов.
-  			 */
-  			for (uint8_t index = 0U;
-  					index < PELTIER_ADC_CHANNEL_COUNT;
-  					index++)
-  			{
-  				out_frame->raw[index] = samples[index];
-  			}
-
-  			return true;
-  		}
-  	}
-
-  	/*
-  	 * Все попытки исчерпаны.
-  	 *
-  	 * Драйвер не принимает решение о температуре и не выключает
-  	 * силовые выходы самостоятельно. Доменный уровень обязан
-  	 * перевести систему в safe-off и зафиксировать fault.
-  	 */
-  	return false;
-  }
-
-bool PeltierAdc_ReadRaw(uint8_t channel,
-						uint16_t *out_raw)
-{
-	PeltierAdcFrame_t frame;
-
-  	/*
-  	 * Проверяем канал и указатель результата до запуска ADC.
-  	 */
-  	if (!PeltierAdc_IsValid(channel) ||
-  			(out_raw == NULL))
-  	{
-  		return false;
-  	}
-
-  	/*
-  	 * Даже при запросе одного канала считывается вся
-  	 * двухканальная последовательность ADC.
-  	 */
-  	if (!PeltierAdc_ReadFrame(&frame))
-  	{
-  		return false;
-  	}
-
-  	/*
-  	 * Номер логического канала совпадает с индексом rank:
-  	 * channel 0 — rank 1,
-  	 * channel 1 — rank 2.
-  	 */
-  	*out_raw = frame.raw[channel];
-
-  	return true;
-}
-
-bool PeltierAdc_ReadFeedback_mV(uint8_t channel,
-  								uint16_t *out_mV)
-{
-	uint16_t raw;
-  	uint32_t shunt_voltage_mV;
-
-  	/*
-  	 * Проверяем логический канал и адрес результата
-  	 * до запуска новой ADC-последовательности.
-  	 */
-  	if (!PeltierAdc_IsValid(channel) ||
-  			(out_mV == NULL))
-  	{
-  		return false;
-  	}
-
-  	/*
-  	 * Получаем полный DMA-кадр.
-  	 *
-  	 * raw[0] — напряжение шунта R15 канала 0;
-  	 * raw[1] — напряжение шунта R16 канала 1.
-  	 */
-  	if (!PeltierAdc_ReadRaw(channel, &raw))
-  	{
-  		return false;
-  	}
-
-  	/*
-  	 * Пересчитываем 12-битный результат ADC
-  	 * в напряжение на входе PA0/PA1.
-  	 *
-  	 * Это напряжение шунта, а не напряжение на самом Пельтье.
-  	 */
-  	shunt_voltage_mV =
-  			((uint32_t)raw * PELTIER_ADC_VDDA_MV
-  					+ (PELTIER_ADC_MAX_RAW / 2U))
-  			/ PELTIER_ADC_MAX_RAW;
-
-  	/* Передаём проверенное значение вызывающему коду. */
-  	*out_mV = (uint16_t)shunt_voltage_mV;
-
-  	return true;
-}
 

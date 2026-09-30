@@ -43,36 +43,16 @@
 
 #define HEATER_COOLER_INVALID_CHANNEL 0xFFU
 
-// --- Выбор источника обратной связи Пельтье ---
+// --- Тест передачи фиксированных измерений по 0810 ---
 
 /*
- * Режим выбирается при сборке прошивки.
- *
- * STUB предназначен для цифрового стенда без аналоговой части:
- * доменная задача не запускает ADC, сообщает недоступное измерение
- * и не считает отсутствие измерительного тракта неисправностью.
- *
- * REAL предназначен для работы с ADC1/DMA после подготовки
- * и проверки аналоговых входов. Ошибки измерения обрабатываются
- * доменным уровнем отдельно от штатного отсутствия ADC в STUB.
- *
- * Выбор режима не отключает RES, PWM fault и общую safety-логику.
+ * Только для CAN-стенда: канал 1 = 1000 мВ, канал 2 = 2000 мВ.
+ * При 1 реальные измерения ADC не запускаются. Штатное значение — 0.
  */
-#define HEATER_COOLER_ADC_MODE_STUB 0U
-#define HEATER_COOLER_ADC_MODE_REAL 1U
+#define APP_ADC_TEST_FIXED_FEEDBACK 0U
 
-#define HEATER_COOLER_ADC_MODE HEATER_COOLER_ADC_MODE_STUB
-
-// --- Проверка допустимого режима при сборке ---
-
-/*
- * Неизвестное значение является ошибкой конфигурации:
- * автоматический переход в заглушку недопустим.
- */
-#if (HEATER_COOLER_ADC_MODE != HEATER_COOLER_ADC_MODE_STUB) && \
-      (HEATER_COOLER_ADC_MODE != HEATER_COOLER_ADC_MODE_REAL)
-#error "Invalid HEATER_COOLER_ADC_MODE"
-#endif
+/* Обновление раз в 1000 мс: проверка устаревания при возрасте 300 мс. */
+#define APP_ADC_TEST_REFRESH_MS 1000U
 
 /* Только для стендового испытания watchdog. Штатное значение — 0. */
 #define APP_WATCHDOG_TEST_STALL_HC_AFTER_ENABLE 0U
