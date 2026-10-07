@@ -119,3 +119,15 @@ Hardware pinout draft:
 The firmware repository contains the project-specific README and this pointer
 file. Detailed ecosystem documents remain in the shared workspace so that the
 Conductor, Host API and all executor projects use one common contract source.
+# F003 correction — 2026-10-07
+
+AppConfig_Commit now skips erase/program after failed Flash unlock and
+includes Flash lock failure in its result, so F003 reports FLASH_WRITE
+instead of a false DONE. Configuration layout and CRC are unchanged.
+
+Full Debug rebuild passed without compiler warnings/errors.
+`python3 tests/check_flash_commit.py` passed 768 HAL-status/word-position
+combinations plus mutex acquisition failure and NULL mutex checks.
+HC has not been flashed or bench-tested with this correction.
+Shared report: `DDS-240_eko_system/Heater_Cooler/HEATER_COOLER_EXECUTOR_REPORT.md`,
+section 36. Power-stage acceptance and Release remain deferred.

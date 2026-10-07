@@ -172,7 +172,13 @@ bool AppConfig_FactoryReset(void) {
 	return status == HAL_OK;
 }
 
-/* --- Атомарная запись runtime-конфигурации во Flash --- */
+// --- Сохранение конфигурации с проверкой результатов Flash ---
+/*
+ * Config владеет записью страницы под configMutex. Как в FactoryReset:
+ * после отказа Unlock не стираем и не программируем, Lock проверяем всегда.
+ * false не гарантирует сохранность прежней записи: стирание могло состояться.
+ * Формат, CRC и порядок записи сохраняются; readback здесь не выполняется.
+ */
 
 bool AppConfig_Commit(void) {
 	FLASH_EraseInitTypeDef erase_config;
@@ -195,9 +201,11 @@ bool AppConfig_Commit(void) {
 	erase_config.PageAddress = APP_CONFIG_FLASH_ADDR;
 	erase_config.NbPages = 1U;
 
-	HAL_FLASH_Unlock();
+	status = HAL_FLASH_Unlock();
 
-	status = HAL_FLASHEx_Erase(&erase_config, &page_error);
+	if (status == HAL_OK) {
+		status = HAL_FLASHEx_Erase(&erase_config, &page_error);
+	}
 
 	if (status == HAL_OK) {
 		config_words = (const uint32_t*) &g_app_config;
@@ -216,7 +224,9 @@ bool AppConfig_Commit(void) {
 		}
 	}
 
-	HAL_FLASH_Lock();
+	if (HAL_FLASH_Lock() != HAL_OK) {
+		status = HAL_ERROR;
+	}
 
 	(void) osMutexRelease(configMutex);
 
