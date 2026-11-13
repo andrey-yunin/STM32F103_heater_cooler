@@ -169,8 +169,9 @@ channel:u8, duty_applied:u8, feedback_mV:u16 LE, fault_flags:u8, state:u8
   that restore the previous PRIMASK. The inhibit clears only on MCU restart.
 - CAN, Dispatcher and the domain task publish progress. Only the supervisor
   refreshes IWDG, with one startup refresh and subsequent supervised refreshes.
-- Current experimental profile A checks every 500 ms and tolerates one missed
-  check; two consecutive misses from any client trigger fatal safe-off.
+- Watchdog profile since 2026-11-13: supervisor period 1000 ms, idle timeout 500 ms, strict
+  progress without tolerance. The earlier 500 ms / one-miss experimental profile is closed;
+  one period without progress from any client triggers fatal safe-off.
 - IWDG uses prescaler 256 and reload 624: nominally 4 s at 40 kHz LSI, measured
   from the last refresh. Actual timeout depends on LSI frequency.
 
@@ -274,3 +275,16 @@ Ecosystem rollout of the LLD reference implementation (DDS-240_ECOSYSTEM_STANDAR
 - Same pass: unified `CAN_ConfigureFilterBank(bank, destination, msg_type)` signature.
 
 Debug build PASS: text 46096 / data 16 / bss 15848, 0 warnings. BENCH NOT RUN (bus-off injection, overrun flood).
+
+## 2026-11-13 — Watchdog aligned to the shared profile (WD-01)
+
+- `task_watchdog.h`: supervisor period 500 → **1000 ms**, `APP_WATCHDOG_MAX_MISSED_CHECKS` removed;
+  idle timeout stays 500 ms.
+- `task_watchdog.c`: `AppWatchdog_AllClientsHealthy(previous, missed)` replaced by
+  `AppWatchdog_AllClientsProgressed(previous)` — every client must advance in every period,
+  `missed[]` removed; on loss of progress `Error_Handler()` runs the terminal path.
+- The experimental 500 ms / two-miss variant from the Heater bench plan is closed; the domain loop
+  keeps its own 10 ms service interval, so strict progress at a 1000 ms period is safe.
+- Supervisor priority was already `osPriorityRealtime` (48), above CAN (40).
+
+Debug build PASS: text 46032 / data 16 / bss 15848, 0 warnings. BENCH NOT RUN (watchdog progress loss).
