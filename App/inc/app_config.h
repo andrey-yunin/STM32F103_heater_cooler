@@ -30,6 +30,7 @@
 /* Notification flags used by the CAN handler task. */
 #define FLAG_CAN_RX 0x01U
 #define FLAG_CAN_TX 0x02U
+#define FLAG_CAN_BUSOFF 0x04U
 
 /*
  * Executor-local channel map.

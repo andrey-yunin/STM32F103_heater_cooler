@@ -291,8 +291,21 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *can_handle) {
 }
 
 void HAL_CAN_ErrorCallback(CAN_HandleTypeDef *can_handle) {
-	CAN_Diagnostics_RecordCanError(HAL_CAN_GetError(can_handle),
-			can_handle->Instance->ESR);
+	uint32_t error = HAL_CAN_GetError(can_handle);
+
+	CAN_Diagnostics_RecordCanError(error, can_handle->Instance->ESR);
+
+	if ((error & HAL_CAN_ERROR_BOF) != 0U) {
+		osThreadFlagsSet(task_can_handleHandle, FLAG_CAN_BUSOFF);
+	}
+
+	if ((error & HAL_CAN_ERROR_RX_FOV0) != 0U) {
+		CAN_Diagnostics_RecordRxQueueOverflow();
+	}
+
+	/* HAL накапливает ErrorCode через |=, поэтому без сброса бит ошибки
+	   учитывался бы повторно при каждой следующей ошибке. */
+	can_handle->ErrorCode = HAL_CAN_ERROR_NONE;
 }
 
 /* USER CODE END 1 */
