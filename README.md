@@ -288,3 +288,14 @@ Debug build PASS: text 46096 / data 16 / bss 15848, 0 warnings. BENCH NOT RUN (b
 - Supervisor priority was already `osPriorityRealtime` (48), above CAN (40).
 
 Debug build PASS: text 46032 / data 16 / bss 15848, 0 warnings. BENCH NOT RUN (watchdog progress loss).
+
+## 2026-11-16 — Семейный диапазон NodeID в F005
+
+Адресация приведена к канону `dds240_global_config.h`: границы семейства заданы в
+`App/inc/app_config.h` как `CAN_NODE_ID / CAN_NODE_ID_MIN / CAN_NODE_ID_MAX`, макросы
+`CAN_DYNAMIC_NODE_ID_MIN/MAX` удалены из `can_protocol.h`. Валидация F005 (SET_NODE_ID) и
+`AppConfig_IsValidNodeId` сравнивают только с границами семейства — прежняя форма
+«0x02..0x7F, кроме 0x10» устарела и не отражала фактическое разбиение адресов по платам.
+
+Debug-сборка PASS: text 46032 / data 16 / bss 15848, 0 ошибок, 0 предупреждений.
+Прошивка не выполнялась, BENCH NOT RUN (приёмка F005 не перепроверялась на железе).

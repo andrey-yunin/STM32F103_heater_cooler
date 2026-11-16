@@ -51,8 +51,6 @@
  * Общие границы экосистемы, включая будущую группу 0x90.
  * F005 этой платы проверяет собственный диапазон HC.
  */
-#define CAN_DYNAMIC_NODE_ID_MIN 0x20U
-#define CAN_DYNAMIC_NODE_ID_MAX 0x9FU
 
 
 

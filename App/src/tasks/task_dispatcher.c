@@ -38,8 +38,8 @@
  * Проверка диапазона не определяет, занят ли адрес другой платой.
  */
 static bool Dispatcher_IsValidNodeId(uint8_t node_id) {
-	return (node_id >= CAN_ADDR_HEATER_COOLER_BOARD_BASE)
-			&& (node_id <= CAN_ADDR_HEATER_COOLER_BOARD_LAST);
+	return (node_id >= CAN_NODE_ID_MIN)
+			&& (node_id <= CAN_NODE_ID_MAX);
 }
 
 /*

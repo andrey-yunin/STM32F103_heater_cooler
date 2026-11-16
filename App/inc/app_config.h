@@ -17,8 +17,14 @@
 #define FW_REV_MINOR 0x00U
 #define FW_REV_PATCH 0x00U
 
+// --- Идентификация на шине CAN ---
+// NodeID по умолчанию — младший адрес семейства (dds240_global_config.h).
+#define CAN_NODE_ID                 0x80
+// Семейство Heater/Cooler на шине: 0x80..0x8F (CAN_ADDR_*_BOARD_BASE/LAST в dds240_global_config.h).
+#define CAN_NODE_ID_MIN             0x80
+#define CAN_NODE_ID_MAX             0x8F
+
 /* Local CAN configuration of Heater/Cooler executor. */
-#define CAN_NODE_ID 0x80U
 #define CAN_DATA_MAX_LEN 8U
 
 /* RTOS queue lengths used by the executor tasks. */
