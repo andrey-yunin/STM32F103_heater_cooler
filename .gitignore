@@ -24,3 +24,9 @@ JLinkLog.txt
 # OS
 Thumbs.db
 .DS_Store
+
+# Test captures (PulseView)
+tests/*.pvs
+tests/*.sr
+tests/*.pwm
+tests/pwm
