@@ -59,6 +59,8 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define STB_Pin GPIO_PIN_14
+#define STB_GPIO_Port GPIOC
 #define puls_res_1_Pin GPIO_PIN_2
 #define puls_res_1_GPIO_Port GPIOA
 #define puls_res_2_Pin GPIO_PIN_3
@@ -67,8 +69,6 @@ void Error_Handler(void);
 #define heater_1_GPIO_Port GPIOA
 #define heater_2_Pin GPIO_PIN_5
 #define heater_2_GPIO_Port GPIOA
-#define STB_Pin GPIO_PIN_7
-#define STB_GPIO_Port GPIOA
 
 /* USER CODE BEGIN Private defines */
 
